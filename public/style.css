@@ -671,6 +671,21 @@ body {
   white-space: nowrap;
 }
 
+.requester-cell .requester-name {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.requester-cell .requester-sub {
+  font-size: 0.68rem;
+  color: var(--text-3);
+  opacity: 0.8;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ─── ASSIGNEE AVATARS ────────────────────────────────── */
 
 .assignees {
