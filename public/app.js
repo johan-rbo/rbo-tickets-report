@@ -235,7 +235,7 @@ function applyFilters() {
     if (msFrom && (!t.created || t.created < msFrom)) return false;
     if (msTo   && (!t.created || t.created > msTo))   return false;
     if (q) {
-      const haystack = [t.name, t.requester, t.status, t.priority,
+      const haystack = [t.name, t.requester, t.actualRequester, t.status, t.priority,
         ...t.assignees.map(a => a.name), ...t.tags].join(' ').toLowerCase();
       if (!haystack.includes(q)) return false;
     }
@@ -586,13 +586,30 @@ function renderTagChart() {
   });
 }
 
+// The person who actually asked for the ticket (parsed from the text by the
+// server), falling back to the submitter email.
+function requesterOf(t) {
+  const r = t.actualRequester && t.actualRequester !== 'Unknown' ? t.actualRequester : t.requester;
+  return r || '—';
+}
+
+// Submitter email, only when it differs from the real requester.
+function loggedBy(t) {
+  if (!t.requester || t.requester === 'Unknown') return null;
+  return requesterOf(t) === t.requester ? null : t.requester;
+}
+
+function requesterTitle(t) {
+  const by = loggedBy(t);
+  return by ? `${requesterOf(t)} (logged by ${by})` : requesterOf(t);
+}
+
 function renderRequesterChart() {
   destroyChart('requesters');
   const counts = {};
   state.filtered.forEach(t => {
-    if (t.requester && t.requester !== 'Unknown') {
-      counts[t.requester] = (counts[t.requester] || 0) + 1;
-    }
+    const r = t.actualRequester || t.requester;
+    if (r && r !== 'Unknown') counts[r] = (counts[r] || 0) + 1;
   });
 
   const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 8);
@@ -672,7 +689,11 @@ function _reportMeta() {
   if (catCounts['Other']) catRows.push(['Other', catCounts['Other']]);
 
   const reqCounts = {};
-  t.forEach(x => { if (x.requester && x.requester !== 'Unknown') reqCounts[x.requester] = (reqCounts[x.requester] || 0) + 1; });
+  // Count by the person who actually asked (parsed from ticket text), not the IT member who logged it
+  t.forEach(x => {
+    const r = x.actualRequester || x.requester;
+    if (r && r !== 'Unknown') reqCounts[r] = (reqCounts[r] || 0) + 1;
+  });
   const reqRows = Object.entries(reqCounts).sort((a, b) => b[1] - a[1]).slice(0, 8);
 
   return { t, now, period, total, todo, inProgress, review, completed, unassigned, resRate, pct,
@@ -722,7 +743,7 @@ function exportPDF() {
       <td>${statusPill(task.status)}</td>
       <td>${prioPill(task.priority)}</td>
       <td class="req">${esc(trunc(task.name || '—', 90))}</td>
-      <td class="nowrap">${esc(task.requester || '—')}</td>
+      <td class="nowrap">${esc(requesterOf(task))}</td>
       <td class="nowrap">${task.assignees?.length ? esc(task.assignees.map(a => a.name).join(', ')) : '<span class="muted">Unassigned</span>'}</td>
       <td class="cat">${hasTags ? esc(task.tags?.[0] || '—') : esc(categorizeTicket(task))}</td>
       <td class="nowrap">${task.created ? new Date(task.created).toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' }) : '—'}</td>
@@ -1002,13 +1023,14 @@ function exportCSV() {
     [],
     [],
     ['TICKET DETAIL'],
-    ['#', 'Status', 'Priority', 'Request', 'Requester', 'Assignees', 'Category', 'Created', 'Due', 'Source', 'URL'],
+    ['#', 'Status', 'Priority', 'Request', 'Requester', 'Logged By', 'Assignees', 'Category', 'Created', 'Due', 'Source', 'URL'],
     ...t.map((task, i) => [
       i + 1,
       q(task.status),
       q(task.priority),
       q(task.name),
-      q(task.requester),
+      q(requesterOf(task)),
+      q(task.requester || ''),
       q((task.assignees || []).map(a => a.name).join(', ')),
       q(hasTags ? (task.tags?.[0] || '') : categorizeTicket(task)),
       q(fmtD(task.created)),
@@ -1062,7 +1084,10 @@ function renderTable() {
           </div>
           <div class="request-source">via ${t.source}</div>
         </td>
-        <td class="requester-cell" title="${escapeHtml(t.requester)}">${escapeHtml(t.requester)}</td>
+        <td class="requester-cell" title="${escapeHtml(requesterTitle(t))}">
+          <div class="requester-name">${escapeHtml(requesterOf(t))}</div>
+          ${loggedBy(t) ? `<div class="requester-sub">logged by ${escapeHtml(loggedBy(t))}</div>` : ''}
+        </td>
         <td>${assigneeAvatars(t.assignees)}</td>
         <td class="date-cell" title="${fullDate(t.created)}">${relativeTime(t.created)}</td>
         <td class="date-cell ${dueC}">${dueLabel}</td>
@@ -1132,7 +1157,7 @@ function openModal(idx) {
     document.body.appendChild(backdrop);
   }
 
-  $('modalTitle').textContent = task.requester;
+  $('modalTitle').textContent = requesterTitle(task);
   $('modalBody').textContent  = task.name;
   backdrop.classList.remove('hidden');
 }

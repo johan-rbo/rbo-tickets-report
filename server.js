@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const axios   = require('axios');
 const path    = require('path');
+const { resolveRequesters } = require('./requester');
 
 const app     = express();
 const PORT    = process.env.PORT || 3000;
@@ -126,6 +127,7 @@ async function fetchAndCacheTickets(force = false) {
     ...formTasks.map(t => normalizeTask(t, 'Form')),
     ...v2Tasks.map(t  => normalizeTask(t, 'Tickets V2'))
   ].sort((a, b) => (b.created || 0) - (a.created || 0));
+  resolveRequesters(tasks);
 
   const payload = {
     success:   true,
