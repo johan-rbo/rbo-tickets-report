@@ -57,6 +57,18 @@ async function getAllTasksFromList(listId) {
   return tasks;
 }
 
+// Full names of ClickUp space members (used to complete requester names).
+// Never fails the ticket fetch.
+async function getMemberNames() {
+  try {
+    const { data } = await clickup.get(`/space/${SPACE_ID}`);
+    return (data.members || []).map(m => m.user?.username).filter(n => n && !n.includes('@'));
+  } catch (e) {
+    console.error('Members fetch error:', e.message);
+    return [];
+  }
+}
+
 // Resolve display name: prefer username if it looks like a real name,
 // otherwise derive from email (handles "jose.garcia@rbo.team" → "Jose Garcia")
 function resolveAssigneeName(a) {
@@ -118,16 +130,17 @@ async function fetchAndCacheTickets(force = false) {
     return _cache;
   }
 
-  const [formTasks, v2Tasks] = await Promise.all([
+  const [formTasks, v2Tasks, memberNames] = await Promise.all([
     getAllTasksFromList(LIST_FORM),
-    getAllTasksFromList(LIST_V2)
+    getAllTasksFromList(LIST_V2),
+    getMemberNames()
   ]);
 
   const tasks = [
     ...formTasks.map(t => normalizeTask(t, 'Form')),
     ...v2Tasks.map(t  => normalizeTask(t, 'Tickets V2'))
   ].sort((a, b) => (b.created || 0) - (a.created || 0));
-  resolveRequesters(tasks);
+  resolveRequesters(tasks, memberNames);
 
   const payload = {
     success:   true,

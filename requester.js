@@ -37,7 +37,9 @@ const LEAD_RE = new RegExp(
 const NOT_NAMES = new Set([
   'the', 'this', 'that', 'these', 'hi', 'hey', 'hello', 'issue', 'please',
   'we', 'i', 'it', 'need', 'our', 'there', 'team', 'someone', 'user', 'client',
-  'request', 'problem', 'everyone', 'nobody'
+  'request', 'problem', 'everyone', 'nobody', 'added', 'emails', 'email',
+  'pcr', 'okta', 'slack', 'gmail', 'outlook', 'calendly', 'linkedin', 'google',
+  'vm', 'cant', 'can', 'new', 'all', 'my', 'some', 'when', 'after', 'since'
 ]);
 
 function cleanName(raw) {
@@ -67,47 +69,102 @@ function nameFromEmail(email) {
     .replace(/\b\w/g, c => c.toUpperCase());
 }
 
+/** Lowercase, no accents, single spaces: "Mélani  Mandrile" → "melani mandrile". */
+function norm(s) {
+  return (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase().replace(/[.]/g, '').replace(/\s+/g, ' ').trim();
+}
+
 /**
- * Sets `task.actualRequester` on every task.
- * Single first names ("Louise") are upgraded to a full name ("Louise Barry-Taylor")
- * when exactly one full name with that first name is known (from other tickets
- * or from assignee names). Falls back to the submitter when no name is found.
+ * Builds a resolver that maps any name variant to a full name.
+ * `people` is [{ name, aliases? }]; `extraFullNames` are more known full names.
  */
-function resolveRequesters(tasks) {
+function buildDirectory(people, extraFullNames = []) {
+  const byKey = new Map();       // normalized full name / alias → full name
+  const byFirst = new Map();     // normalized first name → Set of full names
+  const add = (full, aliases = []) => {
+    if (!full || !full.trim().includes(' ')) return;
+    const k = norm(full);
+    if (!byKey.has(k)) byKey.set(k, full);
+    const canonical = byKey.get(k);
+    aliases.forEach(a => byKey.set(norm(a), canonical));
+    const first = k.split(' ')[0];
+    if (!byFirst.has(first)) byFirst.set(first, new Set());
+    byFirst.get(first).add(canonical);
+  };
+  people.forEach(p => add(p.name, p.aliases));
+  extraFullNames.forEach(n => add(n));
+
+  const unique = set => (set && set.size === 1 ? [...set][0] : null);
+
+  return function resolve(raw) {
+    if (!raw) return null;
+    const k = norm(raw);
+    if (byKey.has(k)) return byKey.get(k);
+
+    const parts = k.split(' ');
+    const first = parts[0];
+
+    // "Patrick N" → the Patrick whose last name starts with N
+    if (parts.length === 2 && parts[1].length === 1) {
+      const opts = [...(byFirst.get(first) || [])]
+        .filter(f => norm(f).split(' ').slice(-1)[0].startsWith(parts[1]));
+      if (opts.length === 1) return opts[0];
+    }
+
+    if (parts.length === 1) {
+      // Exact first name ("Louise"), then a unique prefix ("Mel" → "Mélani")
+      const exact = unique(byFirst.get(first));
+      if (exact) return exact;
+      if (first.length >= 3) {
+        const pref = new Set();
+        byFirst.forEach((names, f) => {
+          if (f.startsWith(first)) names.forEach(n => pref.add(n));
+        });
+        const p = unique(pref);
+        if (p) return p;
+      }
+    }
+    return null;
+  };
+}
+
+/**
+ * Sets `task.actualRequester` on every task: the full name of the person who
+ * asked for the ticket. Name found in the ticket text first, then the submitter
+ * email. Names not in the directory are kept as found.
+ * `memberNames` are ClickUp workspace member names (full names).
+ */
+function resolveRequesters(tasks, memberNames = []) {
+  const people = require('./people');
   const extracted = tasks.map(t => extractRequesterName(t.name) || extractRequesterName(t.rawName));
 
-  const fullByFirst = new Map(); // first name (lowercase) → Set of full names
-  const addFull = n => {
-    if (!n || !n.includes(' ')) return;
-    const first = n.split(' ')[0].toLowerCase();
-    if (!fullByFirst.has(first)) fullByFirst.set(first, new Set());
-    fullByFirst.get(first).add(n);
-  };
-  extracted.forEach(addFull);
-  // Also learn full names listed in the Requester segment ("Leighton Harris / Marco Boratyn")
+  // Learn full names from the tickets themselves and from assignees
+  const known = [...memberNames];
+  extracted.forEach(n => n && n.includes(' ') && !/\s[A-Z]\.?$/.test(n) && known.push(n));
   const fullRe = new RegExp(`^${FULL_NAME}`, 'u');
   tasks.forEach(t => {
     const seg = (t.name || '').match(/requester\s*:\s*([^\n]*?)(?:\s+[A-Z][a-z]+\s*:|\n|$)/i);
-    if (!seg) return;
-    seg[1].split(/[\/,&()]|\band\b|\bfor\b|\bvia\b|\bby\b/).forEach(part => {
-      const m = part.trim().match(fullRe);
-      if (m) addFull(m[0]);
-    });
+    if (seg) {
+      seg[1].split(/[\/,&()]|\band\b|\bfor\b|\bvia\b|\bby\b|\bthrough\b|\bbehalf of\b/).forEach(part => {
+        const m = part.trim().match(fullRe);
+        if (m && m[0].includes(' ')) known.push(m[0]);
+      });
+    }
+    (t.assignees || []).forEach(a => known.push(a.name));
   });
-  tasks.forEach(t => (t.assignees || []).forEach(a => addFull(a.name)));
-
-  const expand = n => {
-    if (!n || n.includes(' ')) return n;
-    const opts = fullByFirst.get(n.toLowerCase());
-    return opts && opts.size === 1 ? [...opts][0] : n;
-  };
+  const resolve = buildDirectory(people, known);
 
   tasks.forEach((t, i) => {
     const fromText = extracted[i];
-    const fallback = t.requester && t.requester !== 'Unknown' ? nameFromEmail(t.requester.toLowerCase()) : null;
-    t.actualRequester = expand(fromText || fallback) || 'Unknown';
+    const email = t.requester && t.requester !== 'Unknown' ? t.requester.toLowerCase() : null;
+    const fromEmail = email ? nameFromEmail(email) : null;
+    t.actualRequester =
+      (fromText && (resolve(fromText) || fromText)) ||
+      (fromEmail && (resolve(fromEmail) || fromEmail)) ||
+      'Unknown';
   });
   return tasks;
 }
 
-module.exports = { extractRequesterName, resolveRequesters, nameFromEmail };
+module.exports = { extractRequesterName, resolveRequesters, nameFromEmail, buildDirectory };
